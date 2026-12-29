@@ -16,6 +16,8 @@ echo "1/7 Register the resource providers (safe to run again)"
 az extension add --name containerapp --upgrade --only-show-errors
 az provider register --namespace Microsoft.App --wait
 az provider register --namespace Microsoft.OperationalInsights --wait
+az provider register --namespace Microsoft.ContainerRegistry --wait
+az provider register --namespace Microsoft.ManagedIdentity --wait
 
 echo "2/7 Resource group"
 az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
@@ -36,12 +38,28 @@ az role assignment create --assignee-object-id "$IDENTITY_PRINCIPAL" \
 echo "6/7 Identity GitHub Actions signs in with (OIDC, no password)"
 APP_ID=$(az ad app create --display-name "$GITHUB_APP_NAME" --query appId -o tsv)
 az ad sp create --id "$APP_ID" -o none
-az ad app federated-credential create --id "$APP_ID" --parameters "{
-  \"name\": \"github-main\",
-  \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"repo:${GITHUB_REPO}:ref:refs/heads/main\",
-  \"audiences\": [\"api://AzureADTokenExchange\"]
-}" -o none
+# GitHub can send the repo name in two forms, so trust both:
+#   repo:OWNER/REPO:ref:refs/heads/main
+#   repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main   (newer form, with ID numbers)
+add_credential() {
+  az ad app federated-credential create --id "$APP_ID" --parameters "{
+    \"name\": \"$1\",
+    \"issuer\": \"https://token.actions.githubusercontent.com\",
+    \"subject\": \"$2\",
+    \"audiences\": [\"api://AzureADTokenExchange\"]
+  }" -o none
+}
+add_credential "github-main" "repo:${GITHUB_REPO}:ref:refs/heads/main"
+REPO_JSON=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}" || true)
+REPO_ID=$(echo "$REPO_JSON" | grep -m1 '"id":' | tr -dc '0-9')
+OWNER_ID=$(echo "$REPO_JSON" | sed -n '/"owner"/,/}/p' | grep -m1 '"id":' | tr -dc '0-9')
+if [ -n "$REPO_ID" ] && [ -n "$OWNER_ID" ]; then
+  OWNER=${GITHUB_REPO%%/*}; REPO=${GITHUB_REPO##*/}
+  add_credential "github-main-ids" "repo:${OWNER}@${OWNER_ID}/${REPO}@${REPO_ID}:ref:refs/heads/main"
+else
+  echo "  Note: could not read the repo IDs from GitHub (create the repo first)."
+  echo "  If sign-in fails with AADSTS700213, add a credential for the subject shown in the error."
+fi
 
 echo "7/7 Let GitHub Actions deploy to this resource group and push images"
 RG_ID=$(az group show -n "$RESOURCE_GROUP" --query id -o tsv)

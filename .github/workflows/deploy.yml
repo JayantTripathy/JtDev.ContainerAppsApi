@@ -35,7 +35,12 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Sign in to the container registry
-        run: az acr login --name "$ACR_NAME"
+        run: |
+          if [ -z "$ACR_NAME" ]; then
+            echo "::error::The ACR_NAME variable is empty. Add it under Settings > Secrets and variables > Actions > Variables (not Secrets)."
+            exit 1
+          fi
+          az acr login --name "$ACR_NAME"
 
       - name: Build and push the image
         run: |

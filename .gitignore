@@ -1,0 +1,14 @@
+# Build output
+bin/
+obj/
+
+# Visual Studio / VS Code
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Local files
+*.log
+.env
+github-subject.json
