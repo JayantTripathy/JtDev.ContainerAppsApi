@@ -1,0 +1,77 @@
+name: Build and deploy to Azure Container Apps
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:        # lets you run it by hand from the Actions tab
+
+# id-token: write lets the workflow ask GitHub for an OIDC token,
+# which azure/login swaps for an Azure sign-in. No password is stored.
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  RESOURCE_GROUP: rg-jtdev-aca
+  CONTAINER_ENV: cae-jtdev
+  CONTAINER_APP: jtdev-api
+  IDENTITY: id-jtdev-api
+  IMAGE_NAME: jtdev-api
+  ACR_NAME: ${{ vars.ACR_NAME }}   # repository variable, e.g. jtdevaca12345
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Sign in to Azure (OIDC, no secrets in the repo)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign in to the container registry
+        run: az acr login --name "$ACR_NAME"
+
+      - name: Build and push the image
+        run: |
+          IMAGE="$ACR_NAME.azurecr.io/$IMAGE_NAME:${GITHUB_SHA::7}"
+          docker build --build-arg APP_VERSION="${GITHUB_SHA::7}" -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Create or update the container app
+        run: |
+          if az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors > /dev/null 2>&1; then
+            echo "App exists: deploying a new revision"
+            az containerapp update -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
+              --image "$IMAGE" --only-show-errors -o none
+          else
+            echo "First run: creating the app"
+            IDENTITY_ID=$(az identity show -n "$IDENTITY" -g "$RESOURCE_GROUP" --query id -o tsv)
+            az containerapp create -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
+              --environment "$CONTAINER_ENV" \
+              --image "$IMAGE" \
+              --user-assigned "$IDENTITY_ID" \
+              --registry-server "$ACR_NAME.azurecr.io" \
+              --registry-identity "$IDENTITY_ID" \
+              --ingress external --target-port 8080 \
+              --cpu 0.25 --memory 0.5Gi \
+              --min-replicas 0 --max-replicas 3 \
+              --only-show-errors -o none
+          fi
+
+      - name: Check the live app
+        run: |
+          FQDN=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+          echo "Live at https://$FQDN"
+          echo "### Deployed ${GITHUB_SHA::7} to https://$FQDN" >> "$GITHUB_STEP_SUMMARY"
+          # The app scales to zero, so the first call can take a few seconds
+          curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "https://$FQDN/health"
+          echo
+          curl --fail --silent --show-error "https://$FQDN/"
