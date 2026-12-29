@@ -8,8 +8,8 @@ var app = builder.Build();
 Product[] products =
 [
     new(1, "Mechanical keyboard", 4999m),
-    new(2, "USB-C dock", 7499m),
-    new(3, "27-inch monitor", 18999m)
+    new(2, "USB-D dock", 7499m),
+    new(3, "27-inch-1 monitor", 18999m)
 ];
 
 // Home: shows which version and which Container Apps revision answered.
